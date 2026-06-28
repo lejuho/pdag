@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# pdag — problem-DAG CLI over a flat md store (frontmatter = YAML).
+# store = $PDAG_HOME/nodes/*.md  (canonical single source of truth — 불변식 1)
+# 파싱은 python3+pyyaml (_pdag.py). yq 불필요 → Pi 이식성.
+set -euo pipefail
+
+PDAG_HOME="${PDAG_HOME:-$HOME/pdag}"; export PDAG_HOME
+NODES="$PDAG_HOME/nodes"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$HERE/_pdag.py"
+
+die() { echo "pdag: $*" >&2; exit 1; }
+command -v python3 >/dev/null || die "need python3"
+python3 -c "import yaml" 2>/dev/null || die "need pyyaml (apt install python3-yaml | pip install pyyaml)"
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  init)
+    mkdir -p "$NODES"
+    ( cd "$PDAG_HOME" && (git rev-parse >/dev/null 2>&1 || git init -q) )
+    cat > "$PDAG_HOME/.gitignore" <<'EOF'
+# access 사이드카는 결정 변경이 아니라 기계 트래픽 → git 에서 제외(diff 오염 방지)
+nodes/.*.access.json
+dag.svg
+EOF
+    echo "store at $PDAG_HOME (git-tracked). nodes/ ready. access 사이드카는 .gitignore 처리됨."
+    ;;
+  new)
+    id="${1:-}"; [ -n "$id" ] || die "usage: pdag new <id>  (e.g. P-$(date +%Y)-0001)"
+    f="$NODES/$id.md"; [ -e "$f" ] && die "exists: $id"
+    mkdir -p "$NODES"
+    cat > "$f" <<EOF
+---
+id: $id
+title:
+node_type: problem        # problem | reference
+problem_type:             # empirical | definitional | value | causal
+status: open              # open | solved | reopened
+scopes: []
+created: $(date +%Y-%m-%d)
+decision:
+alternatives: []
+rationale:
+rationale_provenance: human-asserted   # human-asserted | ai-generated | source-derived
+predicted: []
+predicted_by: human       # human | ai
+emergent: []
+spawns: []
+reopens: []
+converges: []
+supersedes: []
+same_as: []
+metrics: {decomp_entropy: null, loadbearing: 0, recurrence_to: [], emergent_typing: {entailed: 0, novel: 0, contradicts: 0}, attention_mismatch: null, am_triple: null, last_computed: null}
+---
+## 문제
+
+## 근거
+
+## 노트
+
+<!-- grain 체크 (§2.5) — 하나라도 갈리면 쪼갠다:
+ [ ] rationale 하나로 써지나   [ ] status 하나인가   [ ] 이 부분만 따로 reopen 되나
+ [ ] provenance 안 섞였나(타협불가)   [ ] 사실/결정 분리(reference)
+ 의심스러우면 굵게가 아니라 잘게. over-merge 는 못 되돌림. -->
+EOF
+    echo "created $f"
+    ;;
+  dag-svg)
+    out="${1:-$PDAG_HOME/dag.svg}"
+    command -v dot >/dev/null || die "need graphviz (apt install graphviz)"
+    python3 "$PY" dag | dot -Tsvg > "$out" && echo "wrote $out"
+    ;;
+  quick|surface|triage|wiki|resume|loadbearing|dag|show|touch)
+    python3 "$PY" "$cmd" "$@"
+    ;;
+  help|*)
+    cat <<EOF
+pdag — problem-DAG CLI  (store: \$PDAG_HOME=$PDAG_HOME)
+
+  pdag init                 store + git 초기화 (access 사이드카 .gitignore)
+  pdag new <id>             노드 생성 (전체 템플릿, grain 체크리스트 포함)
+  pdag quick "<title>" ...   한 줄 capture (id 자동, --scope a,b --ai --ref --type T)
+  pdag show <id>            노드 출력
+  pdag surface <scope>      scope 필터 (problem 노드, coreference 숨김)
+  pdag triage               raw OR 3피더 (recurrence ∪ contradicts ∪ crumple패턴). 스칼라 랭킹 아님
+  pdag wiki                 reference 노드 목록
+  pdag resume               human-asserted & solved (내가 푼 것만)
+  pdag loadbearing          in-degree top20 (root 석출)
+  pdag dag                  Graphviz DOT 출력
+  pdag dag-svg [out]        dag.svg 렌더
+  pdag touch <id> <type>    access 증분 (사이드카 .json, md diff 안 더럽힘)
+
+  deps: python3 + pyyaml (필수) / graphviz (dag-svg)
+  주의: 무거운 메트릭(decomp_entropy/NLI/임베딩)은 Pi 밖에서 계산해 frontmatter 에 써넣기.
+EOF
+    ;;
+esac
